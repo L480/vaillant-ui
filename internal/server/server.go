@@ -68,8 +68,8 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /status", s.legacyStatus)
 	mux.HandleFunc("GET /pump-status", s.legacyPump)
-	mux.HandleFunc("POST /on", s.legacyOpMode("auto", "off", "Heizung ist nun eingeschaltet."))
-	mux.HandleFunc("POST /off", s.legacyOpMode("off", "auto", "Heizung ist nun ausgeschaltet."))
+	mux.HandleFunc("POST /on", s.legacyOpMode("auto", "Heizung ist nun eingeschaltet."))
+	mux.HandleFunc("POST /off", s.legacyOpMode("off", "Heizung ist nun ausgeschaltet."))
 	for path, a := range map[string][3]string{
 		"/auto":        {"SFMode", "auto", "Heizung ist nun im Automodus."},
 		"/party":       {"SFMode", "party", "Heizung ist nun im Partymodus."},
@@ -537,7 +537,7 @@ func (s *Server) legacyWrite(name, value, msg string) http.HandlerFunc {
 	}
 }
 
-func (s *Server) legacyOpMode(target, other, msg string) http.HandlerFunc {
+func (s *Server) legacyOpMode(target, msg string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.ReadOnly {
 			http.Error(w, "Nur-Lese-Modus", http.StatusForbidden)
@@ -557,12 +557,12 @@ func (s *Server) legacyOpMode(target, other, msg string) http.HandlerFunc {
 		go func() {
 			defer s.enfWG.Done()
 			defer done()
-			s.enforce(ctx, path, target, other)
+			s.verify(ctx, path, target)
 		}()
 	}
 }
 
-// supersede cancels the running enforcement, waits for it, and registers a new one.
+// supersede cancels the running verification, waits for it, and registers a new one.
 func (s *Server) supersede() (context.Context, func()) {
 	s.enfMu.Lock()
 	defer s.enfMu.Unlock()
@@ -574,7 +574,7 @@ func (s *Server) supersede() (context.Context, func()) {
 	if settle == 0 {
 		settle = 60 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*settle+30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), settle+30*time.Second)
 	done := make(chan struct{})
 	s.enfCancel, s.enfDone = cancel, done
 	return ctx, func() {
@@ -583,53 +583,24 @@ func (s *Server) supersede() (context.Context, func()) {
 	}
 }
 
-// The VRC 700 can keep OpMode=off without applying it; only a real transition does.
-func (s *Server) enforce(ctx context.Context, path, target, other string) {
+// The VRC 700 may keep heating despite OpMode=off (frost protection); only log, never re-write.
+func (s *Server) verify(ctx context.Context, path, target string) {
 	logf := func(format string, a ...any) { log.Printf("legacy %s: "+format, append([]any{path}, a...)...) }
 	start := time.Now()
 	ok, v, err := s.waitEffective(ctx, target)
-	if err != nil {
-		if ctx.Err() == nil {
-			logf("enforcement aborted: %v", err)
-		}
-		return
-	}
-	if ok {
-		logf("applied after %s", time.Since(start).Round(time.Millisecond))
-		return
-	}
-	logf("controller ignored OpMode=%s (z1ActualRoomTempDesired=%s), forcing transition via %s", target, fmtTemp(v), other)
-	if err := s.Bus.Write(ctx, "700", "OpMode", other); err != nil {
-		if ctx.Err() == nil {
-			logf("enforcement aborted: %v", err)
-		}
-		return
-	}
-	if _, _, err := s.waitEffective(ctx, other); err != nil {
-		if ctx.Err() == nil {
-			logf("enforcement aborted: %v", err)
-		}
-		return
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	if err := s.Bus.Write(ctx, "700", "OpMode", target); err != nil {
-		if ctx.Err() == nil {
-			logf("enforcement aborted: %v", err)
-		}
-		return
-	}
-	ok, v, err = s.waitEffective(ctx, target)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
-			logf("enforcement aborted: %v", err)
+			logf("verification aborted: %v", err)
 		}
 	case ok:
-		logf("applied after forced transition")
+		logf("applied after %s", time.Since(start).Round(time.Millisecond))
 	default:
-		logf("FAILED, z1ActualRoomTempDesired still %s", fmtTemp(v))
+		settle := s.settle
+		if settle == 0 {
+			settle = 60 * time.Second
+		}
+		logf("controller did not apply OpMode=%s within %s (z1ActualRoomTempDesired=%s)", target, settle, fmtTemp(v))
 	}
 }
 
