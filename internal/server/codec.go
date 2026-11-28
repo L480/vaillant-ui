@@ -96,8 +96,11 @@ func decodeTimerDay(raw string) ([]Slot, error) {
 	slots := []Slot{}
 	for i := 0; i+1 < len(parts); i += 2 {
 		from, to := strings.TrimSpace(parts[i]), strings.TrimSpace(parts[i+1])
-		if isEmpty(from) || isEmpty(to) {
+		if isEmpty(from) {
 			continue
+		}
+		if isEmpty(to) {
+			to = "24:00" // TTM stores 24:00 as 0x90, which ebusd prints as -:-
 		}
 		slots = append(slots, Slot{from, to})
 	}

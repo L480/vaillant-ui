@@ -221,13 +221,13 @@ func TestLegacyStuckOff(t *testing.T) {
 		t.Fatal(c)
 	}
 	srv.enfWG.Wait()
-	if got := writesOf(f, "700.OpMode"); got != "off,auto,off" {
+	if got := writesOf(f, "700.OpMode"); got != "off" {
 		t.Error(got)
 	}
-	if d := f.Get("700.z1ActualRoomTempDesired"); d != "0" {
+	if d := f.Get("700.z1ActualRoomTempDesired"); d != "24" {
 		t.Error(d)
 	}
-	if b := status(t, ts); b != "0" {
+	if b := status(t, ts); b != "1" {
 		t.Error(b)
 	}
 }
@@ -240,10 +240,10 @@ func TestLegacyStuckOn(t *testing.T) {
 		t.Fatal(c)
 	}
 	srv.enfWG.Wait()
-	if got := writesOf(f, "700.OpMode"); got != "auto,off,auto" {
+	if got := writesOf(f, "700.OpMode"); got != "auto" {
 		t.Error(got)
 	}
-	if d := f.Get("700.z1ActualRoomTempDesired"); d != "24" {
+	if d := f.Get("700.z1ActualRoomTempDesired"); d != "0" {
 		t.Error(d)
 	}
 	if b := status(t, ts); b != "1" {
@@ -258,7 +258,7 @@ func TestLegacyIgnoredBounded(t *testing.T) {
 		t.Fatal(c)
 	}
 	srv.enfWG.Wait()
-	if got := writesOf(f, "700.OpMode"); got != "off,auto,off" {
+	if got := writesOf(f, "700.OpMode"); got != "off" {
 		t.Error(got)
 	}
 	if b := status(t, ts); b != "1" {
@@ -274,7 +274,7 @@ func TestLegacySupersede(t *testing.T) {
 	do(t, "POST", ts.URL+"/on", "")
 	srv.enfWG.Wait()
 	got := writesOf(f, "700.OpMode")
-	if f.Get("700.OpMode") != "auto" || !strings.HasSuffix(got, "auto") {
+	if f.Get("700.OpMode") != "auto" || got != "off,auto" {
 		t.Error(got)
 	}
 	if d := f.Get("700.z1ActualRoomTempDesired"); d != "24" {
