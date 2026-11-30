@@ -333,9 +333,10 @@ function makeHeatCurve(n) {
     const m = { hc: f(ID.hc), day: f(ID.day), night: f(ID.night), act: f(ID.act), out: f(ID.out), lo: f(ID.min) ?? 0, lim: f(ID.lim) ?? 99, mode: g(ID.off), set: f(ID.set), meas: f(ID.flow) };
     m.max = f(ID.max) ?? 90; m.d71 = f(ID.d71);
     m.cap = m.d71 != null ? Math.min(m.max, m.d71) : m.max;
-    m.eff = (room, out) => Math.min(Math.max(hcFlow(m.hc, room, out), m.lo), m.cap);
+    m.eff = (room, out) => out >= room || out > m.lim ? null : Math.min(Math.max(hcFlow(m.hc, room, out), m.lo), m.cap);
     return m;
   };
+  const tv = (v) => v == null ? 'aus' : `${fmtNum(v, 1)} °C`;
   const kdisp = (d) => (d > 0 ? '+' : '') + fmtNum(d, Number.isInteger(d) ? 0 : 1);
 
   function draw() {
@@ -350,7 +351,7 @@ function makeHeatCurve(n) {
       let d = '', pen = false;
       for (let o = 20; o >= -20; o -= 0.5) {
         const v = fn(o);
-        if (o > mm.lim || (ok && !ok(v))) { pen = false; continue; }
+        if (o > mm.lim || v == null || (ok && !ok(v))) { pen = false; continue; }
         d += `${pen ? 'L' : 'M'}${X(o).toFixed(1)} ${Y(v).toFixed(1)}`;
         pen = true;
       }
@@ -419,28 +420,27 @@ function makeHeatCurve(n) {
     kids.push(cross);
 
     const roomNow = m.act == null ? null : m.act === g0.day ? m.day : m.act === g0.night && m.night != null ? m.night : m.act;
-    const calc = m.out != null && roomNow != null ? (m.out > m.lim ? null : m.eff(roomNow, m.out)) : undefined;
+    const calc = m.out != null && roomNow != null ? m.eff(roomNow, m.out) : undefined;
     const base = () => {
       if (m.out == null) return 'Außentemperatur nicht lesbar';
       const p = [`Jetzt: außen ${fmtNum(m.out, 1)} °C`];
-      if (calc === null) p.push('Heizung aus (über AT-Abschaltgrenze)');
+      if (calc === null) p.push(m.out > m.lim ? 'Heizung aus (über AT-Abschaltgrenze)' : 'keine Wärmeanforderung');
       else if (calc !== undefined) p.push(`berechnet ${fmtNum(calc, 1)} °C`);
       if (m.set != null) p.push(`Regler ${fmtNum(m.set, 1)} °C`);
       if (m.meas != null) p.push(`Ist ${fmtNum(m.meas, 1)} °C`);
       return p.join(' · ');
     };
     const readout = h('div', { class: 'hc-readout', 'data-testid': 'hc-readout', 'aria-live': 'off' }, base());
-    const day0 = m.eff(m.day, 0);
+    const day0 = m.eff(m.day, 0) ?? m.lo;
     const svg = sv('svg', { viewBox: `0 0 ${W0} ${H0}`, class: 'hc-svg', role: 'img', preserveAspectRatio: 'xMidYMid meet',
       'aria-label': `Heizkurve ${fmtNum(m.hc, 2)}, Wunschtemperatur ${fmtNum(m.day, 1)} °C, Vorlauf bei 0 °C außen ${fmtNum(day0, 1)} °C, maximal ${fmtNum(m.cap, 0)} °C` }, kids);
     const at = (e) => { const r = svg.getBoundingClientRect(); return Math.round(Math.max(-20, Math.min(20, 20 - ((e.clientX - r.left) / r.width * W0 - L) / PW * 40)) * 10) / 10; };
     const move = (e) => {
-      const o = at(e), off = o > m.lim;
-      const dv = m.eff(m.day, o), nv = night ? m.eff(m.night, o) : null;
+      const o = at(e), dv = m.eff(m.day, o), nv = night ? m.eff(m.night, o) : null, off = dv == null;
       cross.removeAttribute('hidden');
       cross.firstChild.setAttribute('x1', X(o)); cross.firstChild.setAttribute('x2', X(o));
       cross.lastChild.setAttribute('cx', X(o)); cross.lastChild.setAttribute('cy', off ? -50 : Y(dv));
-      readout.textContent = `Außen ${fmtNum(o, 1)} °C → ` + (off ? 'Heizung aus' : `Vorlauf ${fmtNum(dv, 1)} °C (Tag)` + (nv != null ? ` · ${fmtNum(nv, 1)} °C (Absenkung)` : ''));
+      readout.textContent = `Außen ${fmtNum(o, 1)} °C → ` + (off ? 'Heizung aus' : `Vorlauf ${fmtNum(dv, 1)} °C (Tag)` + (night ? ` · ${nv == null ? 'aus' : fmtNum(nv, 1) + ' °C'} (Absenkung)` : ''));
     };
     const leave = () => { cross.setAttribute('hidden', ''); readout.textContent = base(); };
     svg.addEventListener('pointermove', move);
@@ -454,7 +454,7 @@ function makeHeatCurve(n) {
       d ? sw('base', 'Bezug 20 °C') : null, sw('fam', 'Kurvenschar'),
       m.set != null ? sw('set', 'Sollwert Regler') : null, m.meas != null ? sw('meas', 'Ist') : null);
     const rows = [10, 0, -10].map((o) => h('tr', {}, h('td', {}, `${fmtNum(o, 0)} °C`),
-      h('td', {}, o > m.lim ? 'aus' : `${fmtNum(m.eff(m.day, o), 1)} °C`), night ? h('td', {}, o > m.lim ? 'aus' : `${fmtNum(m.eff(m.night, o), 1)} °C`) : null));
+      h('td', {}, tv(m.eff(m.day, o))), night ? h('td', {}, tv(m.eff(m.night, o))) : null));
     add(body, [svg, readout,
       shift ? h('div', { class: 'sub hc-shift' }, `Parallelverschiebung ${kdisp(d)} K (Wunschtemperatur ${fmtNum(m.day, 1)} °C)`) : null,
       legend,
