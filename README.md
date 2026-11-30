@@ -29,6 +29,9 @@ damit auch im Browser – am Handy wie am Desktop, auf Deutsch, ohne Cloud.
   Kontakt Fachhandwerker, Grundeinstellungen wie Uhrzeit und Datum.
 - **Fehler**: aktuelle Fehler und Fehlerhistorie von Regler und Therme mit deutschem Klartext (F.xx);
   defekte oder fehlende Fühler werden als Fühlerfehler angezeigt.
+- **Heizkurve**: Diagramm der Heizkurve mit Parallelverschiebung (Wunschtemperatur), Grenzen und aktuellem Betriebspunkt,
+  Live-Vorschau beim Ändern eines Werts vor dem Speichern. Die Formel ist eine an einem VRC 700 nachgemessene Näherung.
+  ![Heizkurve](docs/screenshots/heizkurve-desktop.png)
 - **Fachhandwerkerebene** (Code `17`): Heizkurve, Vorlauf min./max., AT-Abschaltgrenze, Absenkbetrieb,
   Raumaufschaltung, Systemkonfiguration, Diagnosecodes der Therme (d.xx), Live-Werte und Statistik.
   Jede Änderung muss bestätigt werden.

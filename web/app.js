@@ -137,8 +137,9 @@ function makeRow(item, o = {}) {
     dirty = !eq(v, cur);
     if (rerender) paintCtl();
     paintActions();
+    if (o.onDraft) o.onDraft(item, dirty ? v : undefined);
   }
-  function cancel() { dirty = false; draft = cur; paintCtl(); paintActions(); }
+  function cancel() { dirty = false; draft = cur; paintCtl(); paintActions(); if (o.onDraft) o.onDraft(item, undefined); }
   async function save() {
     if (item.level === 'installer' && !(await confirmBox('Fachhandwerker-Einstellung', `Achtung: „${item.label || item.id}“ ist eine Fachhandwerker-Einstellung. Falsche Werte können die Anlage beschädigen oder den Betrieb stören. Wirklich ändern?`, 'Ja, ändern', true))) return;
     saving = true; paintCtl(); paintActions();
@@ -146,6 +147,7 @@ function makeRow(item, o = {}) {
       const r = await api('/api/values/' + encodeURIComponent(item.id), { method: 'PUT', body: JSON.stringify({ value: draft }) });
       res = { value: r.value, text: r.text }; cur = r.value; draft = cur; dirty = false;
       toast('Gespeichert', 'ok');
+      if (o.onDraft) o.onDraft(item, undefined);
       if (o.onSaved) o.onSaved(item, r);
     } catch (e) {
       toast(e.message || 'Fehler beim Speichern', 'err');
@@ -300,6 +302,193 @@ function makeTimer(item, o = {}) {
 }
 const normTimer = (v) => Object.fromEntries(DAYS.map(([k]) => [k, ((v && v[k]) || []).filter((w) => w && w[0] && w[1] && w[0] !== '-:-').map((w) => [w[0], w[1]])]));
 
+const HC_FAMILY = [0.2, 0.4, 0.6, 0.8, 1, 1.2, 1.5, 2, 2.5, 3, 3.5, 4];
+// fitted to a VRC 700 (SW 0614), ±0.3 K at curves 1.0–1.1
+const hcFlow = (hc, room, out) => out >= room ? room : room + 2.458 * Math.pow(hc * (room - out), 0.788);
+let hcSeq = 0;
+const SVGNS = 'http://www.w3.org/2000/svg';
+function sv(tag, props, ...kids) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(props || {})) if (v != null && v !== false) e.setAttribute(k, v);
+  for (const k of kids.flat()) if (k != null) e.append(k instanceof Node ? k : document.createTextNode(String(k)));
+  return e;
+}
+
+function makeHeatCurve(n) {
+  const z = `700.z${n}`, hc = `700.Hc${n}`;
+  const ID = { hc: hc + 'HeatCurve', min: hc + 'MinFlowTempDesired', max: hc + 'MaxFlowTempDesired', lim: hc + 'SummerTempLimit', off: hc + 'AutoOffMode',
+    type: hc + 'CircuitType', set: hc + 'ActualFlowTempDesired', day: z + 'DayTemp', night: z + 'NightTemp', act: z + 'ActualRoomTempDesired',
+    out: '700.DisplayedOutsideTemp', d71: 'bai.FlowsetHcMax', flow: n === 1 ? 'bai.FlowTemp' : hc + 'FlowTemp' };
+  const KEYS = Object.values(ID), uid = 'hc' + (++hcSeq), seq = routeSeq;
+  const drafts = {};
+  let raw = null, failed = null;
+  const badge = h('span', { class: 'badge warn', 'data-testid': 'hc-preview', hidden: true }, 'Vorschau – noch nicht gespeichert');
+  const body = h('div', {}, skeleton(200));
+  const el = h('div', { class: 'card', 'data-testid': 'heatcurve-z' + n },
+    h('div', { class: 'cardtitle center' }, h('span', { class: 'hct' }, icon('chart'), (features().zones || [1]).length > 1 ? `Heizkurve Zone ${n}` : 'Heizkurve'), badge), body);
+
+  const model = (useDrafts) => {
+    const g = (id) => useDrafts && id in drafts ? drafts[id] : raw[id] && !raw[id].error ? raw[id].value : undefined;
+    const f = (id) => num(g(id)) ? g(id) : null;
+    const m = { hc: f(ID.hc), day: f(ID.day), night: f(ID.night), act: f(ID.act), out: f(ID.out), lo: f(ID.min) ?? 0, lim: f(ID.lim) ?? 99, mode: g(ID.off), set: f(ID.set), meas: f(ID.flow) };
+    m.max = f(ID.max) ?? 90; m.d71 = f(ID.d71);
+    m.cap = m.d71 != null ? Math.min(m.max, m.d71) : m.max;
+    m.eff = (room, out) => out >= room || out > m.lim ? null : Math.min(Math.max(hcFlow(m.hc, room, out), m.lo), m.cap);
+    return m;
+  };
+  const tv = (v) => v == null ? 'aus' : `${fmtNum(v, 1)} °C`;
+  const kdisp = (d) => (d > 0 ? '+' : '') + fmtNum(d, Number.isInteger(d) ? 0 : 1);
+
+  function draw() {
+    clear(body);
+    badge.hidden = !Object.keys(drafts).length;
+    if (failed) return body.append(h('p', { class: 'sub err' }, failed));
+    if (!raw) return body.append(skeleton(200));
+    const m = model(true), g0 = model(false);
+    const W0 = 640, H0 = 400, L = 56, T = 24, PW = W0 - L - 34, PH = H0 - T - 48;
+    const X = (o) => L + (20 - o) / 40 * PW, Y = (t) => T + (90 - t) / 70 * PH;
+    const path = (fn, mm, ok) => {
+      let d = '', pen = false;
+      for (let o = 20; o >= -20; o -= 0.5) {
+        const v = fn(o);
+        if (o > mm.lim || v == null || (ok && !ok(v))) { pen = false; continue; }
+        d += `${pen ? 'L' : 'M'}${X(o).toFixed(1)} ${Y(v).toFixed(1)}`;
+        pen = true;
+      }
+      return d;
+    };
+    const night = m.mode === 'night' && m.night != null;
+    const kids = [];
+    kids.push(sv('defs', {}, sv('clipPath', { id: uid + 'c' }, sv('rect', { x: L, y: T, width: PW, height: PH })),
+      sv('marker', { id: uid + 'a', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto' }, sv('path', { d: 'M0 0L10 5L0 10z', class: 'hc-arrowhead' }))));
+    for (let o = 20; o >= -20; o -= 5) kids.push(sv('line', { class: 'hc-grid', x1: X(o), x2: X(o), y1: T, y2: T + PH }), sv('text', { class: 'hc-tick', x: X(o), y: T + PH + 18, 'text-anchor': 'middle' }, o));
+    for (let t = 20; t <= 90; t += 10) kids.push(sv('line', { class: 'hc-grid', x1: L, x2: L + PW, y1: Y(t), y2: Y(t) }), sv('text', { class: 'hc-tick', x: L - 6, y: Y(t) + 5, 'text-anchor': 'end' }, t));
+    kids.push(sv('text', { class: 'hc-tick', x: L + PW / 2, y: H0 - 6, 'text-anchor': 'middle' }, 'Außentemperatur °C'),
+      sv('text', { class: 'hc-tick', transform: `translate(14 ${T + PH / 2}) rotate(-90)`, 'text-anchor': 'middle' }, 'Vorlauf °C'));
+    const clip = [];
+    if (m.lim < 20) {
+      const x1 = X(Math.max(m.lim, -20));
+      clip.push(sv('rect', { class: 'hc-off', x: L, y: T, width: x1 - L, height: PH }));
+      if (x1 - L > 60) clip.push(sv('text', { class: 'hc-offlbl', x: L + (x1 - L) / 2, y: T + 20, 'text-anchor': 'middle' }, 'Heizung aus'));
+    }
+    for (const c of HC_FAMILY) clip.push(sv('path', { class: 'hc-fam', d: path((o) => hcFlow(c, m.day, o), m) }));
+    if (m.day !== 20) clip.push(sv('path', { class: 'hc-base', d: path((o) => hcFlow(m.hc, 20, o), m) }));
+    if (Object.keys(drafts).length) clip.push(sv('path', { class: 'hc-ghost', d: path((o) => g0.eff(g0.day, o), g0) }));
+    if (night) clip.push(sv('path', { class: 'hc-night', d: path((o) => m.eff(m.night, o), m) }));
+    clip.push(sv('path', { class: 'hc-over', d: path((o) => hcFlow(m.hc, m.day, o), m, (v) => v > m.cap) }),
+      sv('path', { class: 'hc-day', 'data-testid': 'hc-curve-day', d: path((o) => m.eff(m.day, o), m) }));
+    kids.push(sv('g', { 'clip-path': `url(#${uid}c)` }, clip));
+
+    const lines = [[m.max, `max. ${fmtNum(m.max, 0)} °C`, -5]];
+    if (m.lo >= 20) lines.push([m.lo, `min. ${fmtNum(m.lo, 0)} °C`, -5]);
+    if (m.d71 != null && m.d71 < m.max) lines.push([m.d71, `d.71 ${fmtNum(m.d71, 0)} °C`, 14]);
+    for (const [v, t, dy] of lines) if (v >= 20 && v <= 90) kids.push(sv('line', { class: 'hc-limit', x1: L, x2: L + PW, y1: Y(v), y2: Y(v) }), sv('text', { class: 'hc-limlbl', x: L + PW - 4, y: Y(v) + dy, 'text-anchor': 'end' }, t));
+
+    const top = [], right = [];
+    if (m.lim >= -20) for (const c of HC_FAMILY) {
+      const t = c.toFixed(1).replace('.', ',');
+      const vEnd = hcFlow(c, m.day, -20);
+      if (vEnd <= 90) {
+        const y = Y(vEnd);
+        if (vEnd >= 20 && right.every((p) => Math.abs(p - y) > 16)) { right.push(y); kids.push(sv('text', { class: 'hc-famlbl', x: L + PW + 4, y: y + 5 }, t)); }
+      } else {
+        let o = 20;
+        while (o > -20 && hcFlow(c, m.day, o) < 90) o -= 0.25;
+        const x = X(o);
+        if (o <= m.lim && top.every((p) => Math.abs(p - x) > 28)) { top.push(x); kids.push(sv('text', { class: 'hc-famlbl', x, y: T - 6, 'text-anchor': 'middle' }, t)); }
+      }
+    }
+
+    const d = m.day - 20;
+    let shift = null;
+    if (d) for (const o0 of [0, 5, -5, 10, -10]) {
+      const f0 = hcFlow(m.hc, 20, o0), o1 = o0 + d, f1 = f0 + d;
+      if (o1 <= 20 && o1 >= -20 && o0 <= m.lim && o1 <= m.lim && f0 > 22 && f1 > 22 && f0 < 88 && f1 < 88) {
+        shift = true;
+        kids.push(sv('line', { class: 'hc-arrow', x1: X(o0), y1: Y(f0), x2: X(o1), y2: Y(f1), 'marker-end': `url(#${uid}a)` }),
+          sv('text', { class: 'hc-shiftlbl', x: X(o0) + 8, y: Y(f0) + 18 }, kdisp(d) + ' K'));
+        break;
+      }
+    }
+
+    const cross = sv('g', { hidden: true }, sv('line', { class: 'hc-cross', y1: T, y2: T + PH }), sv('circle', { class: 'hc-crossdot', r: 4 }));
+    if (m.out != null && m.out <= 20 && m.out >= -20) {
+      kids.push(sv('line', { class: 'hc-now', x1: X(m.out), x2: X(m.out), y1: T, y2: T + PH }));
+      if (m.meas != null) kids.push(sv('circle', { class: 'hc-meas', cx: X(m.out), cy: Y(m.meas), r: 7 }));
+      if (m.set != null) kids.push(sv('circle', { class: 'hc-set', cx: X(m.out), cy: Y(m.set), r: 4.5 }));
+    }
+    kids.push(cross);
+
+    const roomNow = m.act == null ? null : m.act === g0.day ? m.day : m.act === g0.night && m.night != null ? m.night : m.act;
+    const calc = m.out != null && roomNow != null ? m.eff(roomNow, m.out) : undefined;
+    const base = () => {
+      if (m.out == null) return 'Außentemperatur nicht lesbar';
+      const p = [`Jetzt: außen ${fmtNum(m.out, 1)} °C`];
+      if (calc === null) p.push(m.out > m.lim ? 'Heizung aus (über AT-Abschaltgrenze)' : 'keine Wärmeanforderung');
+      else if (calc !== undefined) p.push(`berechnet ${fmtNum(calc, 1)} °C`);
+      if (m.set != null) p.push(`Regler ${fmtNum(m.set, 1)} °C`);
+      if (m.meas != null) p.push(`Ist ${fmtNum(m.meas, 1)} °C`);
+      return p.join(' · ');
+    };
+    const readout = h('div', { class: 'hc-readout', 'data-testid': 'hc-readout', 'aria-live': 'off' }, base());
+    const day0 = m.eff(m.day, 0) ?? m.lo;
+    const svg = sv('svg', { viewBox: `0 0 ${W0} ${H0}`, class: 'hc-svg', role: 'img', preserveAspectRatio: 'xMidYMid meet',
+      'aria-label': `Heizkurve ${fmtNum(m.hc, 2)}, Wunschtemperatur ${fmtNum(m.day, 1)} °C, Vorlauf bei 0 °C außen ${fmtNum(day0, 1)} °C, maximal ${fmtNum(m.cap, 0)} °C` }, kids);
+    const at = (e) => { const r = svg.getBoundingClientRect(); return Math.round(Math.max(-20, Math.min(20, 20 - ((e.clientX - r.left) / r.width * W0 - L) / PW * 40)) * 10) / 10; };
+    const move = (e) => {
+      const o = at(e), dv = m.eff(m.day, o), nv = night ? m.eff(m.night, o) : null, off = dv == null;
+      cross.removeAttribute('hidden');
+      cross.firstChild.setAttribute('x1', X(o)); cross.firstChild.setAttribute('x2', X(o));
+      cross.lastChild.setAttribute('cx', X(o)); cross.lastChild.setAttribute('cy', off ? -50 : Y(dv));
+      readout.textContent = `Außen ${fmtNum(o, 1)} °C → ` + (off ? 'Heizung aus' : `Vorlauf ${fmtNum(dv, 1)} °C (Tag)` + (night ? ` · ${nv == null ? 'aus' : fmtNum(nv, 1) + ' °C'} (Absenkung)` : ''));
+    };
+    const leave = () => { cross.setAttribute('hidden', ''); readout.textContent = base(); };
+    svg.addEventListener('pointermove', move);
+    svg.addEventListener('pointerdown', move);
+    svg.addEventListener('pointerleave', leave);
+    svg.addEventListener('pointercancel', leave);
+
+    const sw = (cls, t) => h('span', { class: 'hc-leg' }, h('i', { class: 'hc-sw ' + cls }), t);
+    const legend = h('div', { class: 'hc-legend' }, sw('cur', `Wunschtemperatur ${fmtNum(m.day, 1)} °C`),
+      night ? sw('night', `Absenkung ${fmtNum(m.night, 1)} °C`) : m.mode === 'eco' ? h('span', { class: 'hc-leg' }, 'Absenkbetrieb Eco: Heizung aus (Frostschutz)') : null,
+      d ? sw('base', 'Bezug 20 °C') : null, sw('fam', 'Kurvenschar'),
+      m.set != null ? sw('set', 'Sollwert Regler') : null, m.meas != null ? sw('meas', 'Ist') : null);
+    const rows = [10, 0, -10].map((o) => h('tr', {}, h('td', {}, `${fmtNum(o, 0)} °C`),
+      h('td', {}, tv(m.eff(m.day, o))), night ? h('td', {}, tv(m.eff(m.night, o))) : null));
+    add(body, [svg, readout,
+      shift ? h('div', { class: 'sub hc-shift' }, `Parallelverschiebung ${kdisp(d)} K (Wunschtemperatur ${fmtNum(m.day, 1)} °C)`) : null,
+      legend,
+      h('table', { class: 'table hc-table' }, h('tr', {}, h('th', {}, 'Außen'), h('th', {}, 'Vorlaufsoll Tag'), night ? h('th', {}, 'Absenkung') : null), rows),
+      h('p', { class: 'sub' }, 'Berechnet aus Heizkurve, Wunsch-/Absenktemperatur und Grenzen; an einem VRC 700 nachgemessen (±0,5 K). Der Punkt ist der tatsächlich vom Regler berechnete Sollwert. Raumaufschaltung, Mischer-Überhöhung und adaptive Heizkurve sind nicht berücksichtigt.')]);
+  }
+
+  async function refresh(fresh) {
+    try {
+      const vals = await readValues(KEYS, fresh);
+      if (seq !== routeSeq) return;
+      raw = vals;
+      const t = vals[ID.type];
+      el.hidden = !!(t && !t.error && t.value != null && t.value !== 'mixer');
+      const bad = [ID.hc, ID.day, ID.out].map((id) => !vals[id] || vals[id].error || !num(vals[id].value) ? (vals[id] && vals[id].error) || 'Kein Wert' : null).find(Boolean);
+      failed = bad ? 'Heizkurve nicht verfügbar: ' + bad : null;
+    } catch (e) {
+      if (seq !== routeSeq) return;
+      failed = 'Heizkurve nicht verfügbar: ' + e.message;
+    }
+    draw();
+  }
+  draw();
+  refresh();
+  return {
+    el, refresh: () => refresh(true),
+    preview(id, v) {
+      if (!KEYS.includes(id)) return;
+      if (v === undefined) delete drafts[id]; else drafts[id] = v;
+      if (raw && !failed) draw(); else badge.hidden = !Object.keys(drafts).length;
+    },
+  };
+}
+
 let routeSeq = 0;
 const SRC = { bai: 'Therme', '700': 'Regler' };
 const unreadableWarn = (e) => e && e.unreadable && e.unreadable.length
@@ -421,12 +610,14 @@ function renderGroup(view, id) {
   const rows = new Map();
   const list = h('div', { class: 'card flush' });
   const timers = h('div', {});
+  const zm = /^(z|hc)(\d)$/.exec(id);
+  const chart = zm && (features().zones || [1]).includes(+zm[2]) ? makeHeatCurve(+zm[2]) : null;
   for (const it of visibleItems(g)) {
-    const r = makeRow(it);
+    const r = makeRow(it, chart ? { onDraft: (i, v) => chart.preview(i.id, v), onSaved: chart.refresh } : {});
     rows.set(it.id, r);
     (it.kind === 'timer' ? timers : list).append(r.el);
   }
-  add(view, [pageTitle(g.title), list.children.length ? list : null, timers]);
+  add(view, [pageTitle(g.title), chart && chart.el, list.children.length ? list : null, timers]);
   loadRows(rows, view);
 }
 
@@ -624,7 +815,8 @@ function renderOverview(view) {
 
   add(view, [banner, hero, h('div', { class: 'tiles' }, [...tileEls.values()]),
     h('div', { class: 'card' }, h('div', { class: 'cardtitle' }, icon('flame'), 'Heizen'), opRow && opRow.el,
-      dayRow && dayRow.el, nightRow && nightRow.el),
+      dayRow && dayRow.el, nightRow && nightRow.el,
+      (features().zones || [1]).includes(1) ? h('a', { class: 'linkbtn', href: '#/g/z1', 'data-testid': 'heatcurve-link' }, 'Heizkurve anzeigen') : null),
     sfBox ? h('div', { class: 'card' }, h('div', { class: 'cardtitle' }, icon('clock'), 'Schnellwahl'), sfBox, vetoRow && vetoRow.el) : null,
     status]);
 
