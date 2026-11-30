@@ -14,6 +14,8 @@ shots = [
     ("zeitprogramm-mobil", "zeit", M, False),
     ("menue-mobil", "menu", M, False),
     ("heizkreis-desktop", "g/hc1", D, True),
+    ("heizkurve-desktop", "g/z1", D, False),
+    ("heizkurve-mobil", "g/z1", M, False),
 ]
 with sync_playwright() as p:
     # Full Chromium honours --lang, so time inputs render as 24 h.

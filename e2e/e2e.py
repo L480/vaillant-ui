@@ -3,6 +3,7 @@
 python3 e2e/e2e.py http://127.0.0.1:8098 [--readonly URL] [--shots DIR]
 """
 import json
+import re
 import sys
 import urllib.request
 
@@ -72,6 +73,29 @@ def run(p, vp, label):
     save_if_needed(page, "700.OpMode")
     wait_toast(page)
     check(L("OpMode -> auto"), api(BASE, "700.OpMode")["700.OpMode"] == "auto")
+
+    page.goto(f"{BASE}/#/g/z1")
+    expect(tid(page, "heatcurve-z1")).to_be_visible(timeout=15000)
+    day = tid(page, "hc-curve-day")
+    expect(day).to_be_visible(timeout=15000)
+    d0 = day.get_attribute("d")
+    check(L("z1 heat curve path"), bool(d0))
+    nums = re.findall(r"(?:berechnet|Regler) (\d+,\d)", tid(page, "hc-readout").inner_text())
+    check(L("z1 readout berechnet ~ Regler"), len(nums) == 2 and abs(float(nums[0].replace(",", ".")) - float(nums[1].replace(",", "."))) < 0.5, str(nums))
+    if SHOTS:
+        page.screenshot(path=f"{SHOTS}/e2e-{label}-z1.png", full_page=True)
+    puts0 = []
+    page.on("request", lambda r: r.method == "PUT" and puts0.append(r.url))
+    expect(tid(page, "row-700.z1DayTemp")).to_be_visible(timeout=15000)
+    tid(page, "inc-700.z1DayTemp").click()
+    expect(tid(page, "hc-preview")).to_be_visible()
+    check(L("preview changes curve"), day.get_attribute("d") != d0)
+    check(L("preview: no PUT"), not puts0, str(puts0))
+    tid(page, "cancel-700.z1DayTemp").click()
+    expect(tid(page, "hc-preview")).to_be_hidden()
+    check(L("cancel restores curve"), day.get_attribute("d") == d0)
+    page.goto(f"{BASE}/#/uebersicht")
+    expect(tid(page, "val-700.z1DayTemp").first).to_be_visible(timeout=15000)
 
     before = api(BASE, "700.z1DayTemp")["700.z1DayTemp"]
     tid(page, "inc-700.z1DayTemp").first.click()
@@ -146,6 +170,9 @@ def run(p, vp, label):
     tid(page, "unlock-input").press("Enter")
     page.goto(f"{BASE}/#/g/hc1")
     expect(tid(page, "row-700.Hc1HeatCurve")).to_be_visible(timeout=15000)
+    expect(tid(page, "heatcurve-z1")).to_be_visible(timeout=15000)
+    expect(tid(page, "hc-curve-day")).to_be_visible(timeout=15000)
+    check(L("hc1 chart visible"), True)
     hc = api(BASE, "700.Hc1HeatCurve")["700.Hc1HeatCurve"]
     tid(page, "inc-700.Hc1HeatCurve").click()
     save_if_needed(page, "700.Hc1HeatCurve")
@@ -153,6 +180,10 @@ def run(p, vp, label):
     wait_toast(page)
     hc2 = api(BASE, "700.Hc1HeatCurve")["700.Hc1HeatCurve"]
     check(L("heat curve +0.05 after installer confirm"), abs(hc2 - hc - 0.05) < 1e-6, f"{hc} -> {hc2}")
+    tid(page, "dec-700.Hc1HeatCurve").click()
+    save_if_needed(page, "700.Hc1HeatCurve")
+    confirm_if_shown(page)
+    wait_toast(page)
     if SHOTS:
         page.screenshot(path=f"{SHOTS}/e2e-{label}-hc1.png", full_page=True)
 
@@ -166,7 +197,7 @@ def run(p, vp, label):
     path = dl.value.path()
     dump = json.load(open(path))
     check(L("config dump download"), dl.value.suggested_filename.startswith("vaillant-config-") and len(dump["raw"]) > 300 and "700.z1DayTemp" in dump["items"], dl.value.suggested_filename)
-    for r in ["fehler", "info", "g/status", "g/verbrauch", "g/thermelive", "g/thermestat", "g/system"]:
+    for r in ["fehler", "info", "g/z1", "g/status", "g/verbrauch", "g/thermelive", "g/thermestat", "g/system"]:
         page.goto(f"{BASE}/#/{r}")
         page.wait_for_timeout(2500)
         check(L(f"view {r} has no error box"), page.locator(".errbox").count() == 0)
